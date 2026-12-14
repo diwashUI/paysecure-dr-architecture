@@ -57,9 +57,13 @@ runbooks written to command-level precision.
 
 ## Status
 
-Day 1 of 15 (13 Dec 2026): repository structure, requirements analysis, and
-brief error candidates. Deliverables land day by day; see
-[CHANGELOG.md](CHANGELOG.md).
+Day 2 of 15 (14 Dec 2026): current-state architecture diagram draft
+([PNG](docs/01-current-state/architecture-diagram.png) +
+[Draw.io source](docs/01-current-state/architecture-diagram.drawio)) with
+[reading notes](docs/01-current-state/diagram-reading-notes.md). Day 1
+delivered the repository structure, requirements analysis, and brief error
+candidates. Next: the full current-state analysis document. Deliverables
+land day by day; see [CHANGELOG.md](CHANGELOG.md).
 
 ## Assumptions and limits
 
