@@ -57,13 +57,13 @@ runbooks written to command-level precision.
 
 ## Status
 
-Day 2 of 15 (14 Dec 2026): current-state architecture diagram draft
-([PNG](docs/01-current-state/architecture-diagram.png) +
-[Draw.io source](docs/01-current-state/architecture-diagram.drawio)) with
-[reading notes](docs/01-current-state/diagram-reading-notes.md). Day 1
-delivered the repository structure, requirements analysis, and brief error
-candidates. Next: the full current-state analysis document. Deliverables
-land day by day; see [CHANGELOG.md](CHANGELOG.md).
+Day 3 of 15 (15 Dec 2026): current-state analysis
+([current-architecture.md](docs/01-current-state/current-architecture.md),
+2,330 words with FMEA), ap-south-2 research notes, and deliberate-error
+verification pass 1 (one error confirmed). Day 2 delivered the
+current-state diagram draft; Day 1 the structure and requirements
+analysis. Next: active-passive design and region rationale.
+Deliverables land day by day; see [CHANGELOG.md](CHANGELOG.md).
 
 ## Assumptions and limits
 

@@ -3,6 +3,25 @@
 All notable progress on the PaySecure multi-region DR architecture, day by
 day. Dates are December 2026.
 
+## Day 3 - 15 Dec 2026
+
+- Current-state analysis in docs/01-current-state/current-architecture.md
+  (2,330 words): all 12 microservices and their interactions, hot/event/
+  batch data flows, failure domains, 8 single points of failure, and an
+  FMEA table of 22 failure modes with RPN scores.
+- ap-south-2 service/pricing research notes in
+  docs/02-multi-region-design/ap-south-2-research-notes.md: ElastiCache
+  Global Datastore and MSK Replicator officially confirmed for
+  Hyderabad, Aurora Global / DynamoDB Global Tables / S3 CRR supported
+  with sources and an open verify list; pricing inputs noted for the
+  cost model.
+- Deliberate errors verification pass 1: Aurora "RPO = 0" confirmed as
+  an error against AWS documentation, Shield Advanced $3,000/month
+  verified correct (not an error), DynamoDB 1.5x replicated WCU shown
+  outdated since the Nov 2024 price cut, SEBI applicability supported
+  pending official text, revenue derivation and RBI RTO framing still
+  unverified.
+
 ## Day 2 - 14 Dec 2026
 
 - Current-state architecture diagram draft in docs/01-current-state/
