@@ -3,6 +3,24 @@
 All notable progress on the PaySecure multi-region DR architecture, day by
 day. Dates are December 2026.
 
+## Day 4 - 16 Dec 2026
+
+- Active-passive diagram in docs/02-multi-region-design/
+  (active-passive-diagram.drawio + .png from one shared box/edge
+  dataset): Mumbai active, Hyderabad hot standby inside an India
+  data-residency boundary, Route 53 failover routing, per-component
+  replication links (Aurora Global, DynamoDB Global Tables,
+  ElastiCache Global Datastore, MSK, S3 CRR), failover sequence, and
+  the Singapore tertiary option drawn outside the failover path.
+- Region selection rationale (1,471 words): latency maths against the
+  120 ms headroom under the NPCI 300 ms ceiling, residency analysis,
+  Day 3 service-availability evidence, tertiary Singapore conditions,
+  labelled assumptions and open questions.
+- Compliance matrix started in docs/07-data-sovereignty/: six data
+  categories with residency, replication scope and encryption, plus a
+  framework skeleton (RBI, PCI DSS, NPCI, SEBI, IT Act, DPDP) with
+  clause verification explicitly pending Day 10 completion.
+
 ## Day 3 - 15 Dec 2026
 
 - Current-state analysis in docs/01-current-state/current-architecture.md

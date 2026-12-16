@@ -57,13 +57,16 @@ runbooks written to command-level precision.
 
 ## Status
 
-Day 3 of 15 (15 Dec 2026): current-state analysis
-([current-architecture.md](docs/01-current-state/current-architecture.md),
-2,330 words with FMEA), ap-south-2 research notes, and deliberate-error
-verification pass 1 (one error confirmed). Day 2 delivered the
-current-state diagram draft; Day 1 the structure and requirements
-analysis. Next: active-passive design and region rationale.
-Deliverables land day by day; see [CHANGELOG.md](CHANGELOG.md).
+Day 4 of 15 (16 Dec 2026): active-passive diagram
+([active-passive-diagram.png](docs/02-multi-region-design/active-passive-diagram.png)
+plus editable .drawio source), region selection rationale (1,471 words:
+Hyderabad selected, Singapore tertiary compute-only analysis), and the
+compliance matrix started (six data categories and framework skeleton;
+clause verification and completion on Day 10). Earlier: Day 3
+current-state analysis (2,330 words with FMEA) and ap-south-2 research,
+Day 2 current-state diagram, Day 1 structure and requirements. Next:
+active-passive design document. Deliverables land day by day; see
+[CHANGELOG.md](CHANGELOG.md).
 
 ## Assumptions and limits
 
