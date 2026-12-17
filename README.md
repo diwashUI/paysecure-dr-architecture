@@ -57,16 +57,19 @@ runbooks written to command-level precision.
 
 ## Status
 
-Day 4 of 15 (16 Dec 2026): active-passive diagram
-([active-passive-diagram.png](docs/02-multi-region-design/active-passive-diagram.png)
-plus editable .drawio source), region selection rationale (1,471 words:
-Hyderabad selected, Singapore tertiary compute-only analysis), and the
-compliance matrix started (six data categories and framework skeleton;
-clause verification and completion on Day 10). Earlier: Day 3
-current-state analysis (2,330 words with FMEA) and ap-south-2 research,
-Day 2 current-state diagram, Day 1 structure and requirements. Next:
-active-passive design document. Deliverables land day by day; see
-[CHANGELOG.md](CHANGELOG.md).
+Day 5 of 15 (17 Dec 2026): active-passive design document
+([active-passive-design.md](docs/02-multi-region-design/active-passive-design.md),
+4,173 words: Mumbai active, Hyderabad hot standby, Route 53 failover,
+RTO/RPO budgets, latency and residency analysis) and replication
+research started
+([replication-research-notes.md](docs/03-data-replication/replication-research-notes.md),
+1,876 words across Aurora, DynamoDB, ElastiCache, MSK, and S3, with
+Hyderabad availability verified per component). Earlier: Day 4
+active-passive diagram, region selection rationale, and compliance
+matrix started; Day 3 current-state analysis (2,330 words with FMEA)
+and ap-south-2 research; Day 2 current-state diagram; Day 1 structure
+and requirements. Next: active-active diagram. Deliverables land day
+by day; see [CHANGELOG.md](CHANGELOG.md).
 
 ## Assumptions and limits
 

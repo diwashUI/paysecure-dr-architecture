@@ -3,6 +3,35 @@
 All notable progress on the PaySecure multi-region DR architecture, day by
 day. Dates are December 2026.
 
+## Day 5 - 17 Dec 2026
+
+- Active-passive design document in docs/02-multi-region-design/
+  (active-passive-design.md, 4,173 words against the 2,000-word floor):
+  Mumbai active / Hyderabad hot standby with the single-writer rule,
+  Route 53 failover steering and its DNS limits, replication links
+  overview, RTO under 5 minutes as a parallel-track budget and RPO
+  under 1 minute from sub-second async lag with exposure arithmetic,
+  99.99% annual budget framing, latency budget (180 ms P99, 120 ms
+  headroom under the NPCI 300 ms ceiling, none spent in normal
+  operation), Singapore tertiary compute-only outside the failover
+  path, data residency, failure modes solved and not solved,
+  operational burden for the 8-person platform team, BCRB challenges
+  addressed preemptively, assumptions and open questions. No topology
+  decision taken; active-active and comparison are later days.
+- Replication research started in docs/03-data-replication/
+  (replication-research-notes.md, 1,876 words): Aurora Global Database,
+  DynamoDB Global Tables, ElastiCache Global Datastore, MSK Replicator
+  versus MirrorMaker 2, and S3 CRR, each with mechanism, Hyderabad
+  availability, and open questions for the Day 8-9 strategy. Aurora
+  Global support for Hyderabad now officially evidenced (AWS
+  announcement 6 Mar 2023 plus Mumbai-Hyderabad blog post), closing a
+  Day 3 verify item; ElastiCache Global Datastore in Hyderabad dated
+  29 Apr 2025; MSK Replicator in Hyderabad since 18 Nov 2025
+  reconfirmed; DynamoDB multi-Region strong consistency checked and
+  found unavailable for a Mumbai-Hyderabad pair (Hyderabad not in the
+  supported list as of 17 Dec 2026), so idempotency design proceeds
+  on eventual consistency with reconciliation.
+
 ## Day 4 - 16 Dec 2026
 
 - Active-passive diagram in docs/02-multi-region-design/
