@@ -3,6 +3,28 @@
 All notable progress on the PaySecure multi-region DR architecture, day by
 day. Dates are December 2026.
 
+## Day 6 - 18 Dec 2026
+
+- Active-active diagram in docs/02-multi-region-design/
+  (active-active-diagram.drawio + .png from one shared box/edge
+  dataset): Mumbai and Hyderabad both serving live traffic inside the
+  India data-residency boundary, each with WAF/ALB, EKS (12 services,
+  PCI DSS CDE marked) and full data layer; Route 53 latency-based
+  routing gated by health checks on both regions, survivor takes 100%
+  on peer loss. Replication links drawn with direction: DynamoDB
+  Global Tables, MSK (Replicator/MirrorMaker 2) and S3 CRR
+  bidirectional; Aurora Global and ElastiCache Global Datastore
+  Mumbai to Hyderabad only, with the single-writer constraint
+  annotated (Hyderabad Aurora/Redis writes forwarded at +15-25 ms
+  RTT). Bandwidth planning envelope with labelled payload assumptions
+  (MSK ~200-400 Mbps dominates, total roughly 250-550 Mbps at peak,
+  to validate Days 8-9), conflict/idempotency annotations (DynamoDB
+  last-writer-wins, about 1 s propagation window, Aurora unique
+  constraint backstop), settlement single-runner and reconciliation
+  annotations, DNS/health-check and partition behaviour, Singapore
+  tertiary drawn outside the data path. The active-active design
+  document itself is Day 7 work.
+
 ## Day 5 - 17 Dec 2026
 
 - Active-passive design document in docs/02-multi-region-design/
