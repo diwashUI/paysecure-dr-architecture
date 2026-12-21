@@ -3,6 +3,37 @@
 All notable progress on the PaySecure multi-region DR architecture, day by
 day. Dates are December 2026.
 
+## Day 7 - 21 Dec 2026
+
+- Active-active design document in docs/02-multi-region-design/
+  (active-active-design.md, 4,557 words against the 2,000-word floor):
+  Mumbai and Hyderabad both serving with Route 53 latency routing,
+  honest per-component limits (Aurora and ElastiCache single-writer
+  Mumbai to Hyderabad, DynamoDB multi-Region strong consistency not
+  available for this pair, MSK Replicator in Hyderabad since
+  18 Nov 2025), Hyderabad write-forwarding latency against the 120 ms
+  budget under the NPCI 300 ms ceiling, conflict resolution
+  (write-once idempotency items, forward-only state, no counters in
+  last-writer-wins storage), ordering without a global order or trusted
+  cross-region clocks, idempotency sharing and the about 1 second
+  propagation window with Aurora unique-constraint backstop, settlement
+  single-runner lease with fencing epoch and three-way reconciliation,
+  partition behaviour and split-brain exposure, asymmetric RTO budgets
+  (Hyderabad loss about 1-2 min, Mumbai loss about 2-4 min, both inside
+  RTO under 5 min; RPO under 1 min from sub-second async lag), 99.99%
+  annual budget framing, Singapore compute-only outside the data path,
+  operational burden, assumptions and open questions.
+- Comparison matrix and recommendation
+  (comparison-matrix.md, 1,824 words): 10 quantified dimensions (RTO by
+  region lost, RPO, cost, complexity, data consistency, latency impact,
+  operational burden, regulatory approval, availability headroom),
+  active-active priced at about 2.4 crore INR a year over hot standby
+  at tier midpoints for about 1 minute of Mumbai-loss RTO, and the
+  final recommendation: adopt active-passive hot standby in Hyderabad
+  now, built active-active-ready, re-deciding on stated triggers
+  (volume, drill evidence, multi-writer service availability, team
+  size, regulatory requirement).
+
 ## Day 6 - 18 Dec 2026
 
 - Active-active diagram in docs/02-multi-region-design/

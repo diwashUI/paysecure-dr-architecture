@@ -57,19 +57,22 @@ runbooks written to command-level precision.
 
 ## Status
 
-Day 6 of 15 (18 Dec 2026): active-active diagram
-([active-active-diagram.png](docs/02-multi-region-design/active-active-diagram.png)
-+ .drawio: both regions serving, Route 53 latency routing with health
-checks, bidirectional DynamoDB/MSK/S3 replication, single-writer
-Aurora/Redis annotated, bandwidth envelope, conflict, idempotency and
-settlement annotations). Earlier: Day 5 active-passive design document
-(4,173 words) and replication research started (1,876 words across
-Aurora, DynamoDB, ElastiCache, MSK, and S3, Hyderabad availability
-verified per component); Day 4 active-passive diagram, region selection
-rationale, and compliance matrix started; Day 3 current-state analysis
-(2,330 words with FMEA) and ap-south-2 research; Day 2 current-state
-diagram; Day 1 structure and requirements. Next: active-active design
-document and comparison matrix. Deliverables land day by day; see
+Day 7 of 15 (21 Dec 2026): active-active design document
+([active-active-design.md](docs/02-multi-region-design/active-active-design.md),
+4,557 words: active compute with single-writer Aurora/Redis stated up
+front, conflict resolution, ordering, idempotency sharing with the
+about 1 second DynamoDB propagation window, settlement single-runner
+and reconciliation, partition fencing, RTO/RPO budgets) and comparison
+matrix ([comparison-matrix.md](docs/02-multi-region-design/comparison-matrix.md),
+1,824 words, 10 quantified dimensions). Recommendation: active-passive
+hot standby in Hyderabad now, built active-active-ready, with stated
+triggers to re-decide. Earlier: Day 6 active-active diagram; Day 5
+active-passive design document (4,173 words) and replication research
+started; Day 4 active-passive diagram, region selection rationale, and
+compliance matrix started; Day 3 current-state analysis (2,330 words
+with FMEA) and ap-south-2 research; Day 2 current-state diagram; Day 1
+structure and requirements. Next: data replication strategy core
+(Aurora, DynamoDB, ElastiCache). Deliverables land day by day; see
 [CHANGELOG.md](CHANGELOG.md).
 
 ## Assumptions and limits
