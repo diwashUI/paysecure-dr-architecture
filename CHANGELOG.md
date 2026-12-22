@@ -3,6 +3,31 @@
 All notable progress on the PaySecure multi-region DR architecture, day by
 day. Dates are December 2026.
 
+## Day 8 - 22 Dec 2026
+
+- Data replication strategy core in docs/03-data-replication/
+  (replication-strategy.md, 4,877 words for the three Day 8
+  components against the 1,500-word Day 8+9 floor): Aurora Global
+  Database, DynamoDB Global Tables, and ElastiCache Global
+  Datastore, each with mechanism and justification, sync versus
+  async decision with latency arithmetic (180 ms P99, 120 ms budget
+  under the NPCI 300 ms ceiling, Mumbai-Hyderabad 15-25 ms RTT,
+  async spends 0 ms), conflict resolution, consistency model,
+  failure modes, and monitoring metrics with warn/page thresholds
+  (5 s warn, 15 s page on all three links, sized from exposure at
+  1,200 TPS peak against RPO under 1 minute). Honest limits kept:
+  Aurora and ElastiCache single-writer Mumbai to Hyderabad,
+  DynamoDB multi-Region strong consistency not available for this
+  pair, unplanned-failover RPO non-zero and set by lag,
+  rds.global_db_rpo left disabled at launch with the availability
+  trade stated. Idempotency write-once item design with Aurora
+  unique-constraint backstop, rate limiting fail-open with a floor
+  during Redis promotion. MSK, S3, CAP theorem, split-brain
+  fencing, failback, and sequence diagrams are marked Day 9
+  placeholders, not decided. Assumptions labelled; unverified
+  items carried forward (db.r6g in ap-south-2, Aurora 15.4 global
+  compatibility, Redis version/family, measured RTT).
+
 ## Day 7 - 21 Dec 2026
 
 - Active-active design document in docs/02-multi-region-design/
