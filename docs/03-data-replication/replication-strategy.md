@@ -386,3 +386,189 @@ spike means either a retry storm or duplicate attempts and either
 way a human should look. Session-table lag uses the same
 thresholds for operational simplicity, with the understanding
 that its impact is re-authentication, not money.
+
+## 5. ElastiCache Redis: Global Datastore
+
+### 5.1 Mechanism and justification
+
+Redis in cluster mode holds three things with very different loss
+tolerances: merchant config cache (rebuildable from Aurora, the
+system of record), rate-limit counters (losing the last second of
+increments is tolerable, losing the counters entirely during an
+attack is not), and transaction lookups (a cache miss falls
+through to Aurora). The mechanism is ElastiCache Global
+Datastore: one writable primary cluster in Mumbai, a read-only
+secondary in Hyderabad, fully managed asynchronous replication
+with latency typically under 1 second. Promotion of the secondary
+is explicit, there is no automatic cross-region failover, and it
+typically completes in under a minute once initiated. Hyderabad
+support is official and recent: the 29 Apr 2025 AWS announcement
+added Global Datastore in 15 additional regions including
+Hyderabad, and current documentation lists both Mumbai and
+Hyderabad (sources in the research notes).
+
+Constraints that bind the design: all clusters in a global
+datastore should match on primary node count, node type, engine
+version, and shard count; supported instance families are a
+listed set (M5, M6g, M7g, M8g, R5, R6g, R7g, R8g, C7gn, C8gn in
+size large and above, with documentation lists varying slightly
+by revision); clusters must run in a VPC; IPv6 and cross-account
+deployments are not supported. The current Redis engine version
+and node family are not stated in the brief, so matching them
+against the supported list in both regions is an open verification
+item, and the Hyderabad cluster is sized identically to Mumbai
+rather than smaller, because a secondary that must reshard or
+resize during promotion spends RTO it does not have. Global
+Datastore is justified over a self-managed Redis replication link
+because cache correctness under failover is exactly the kind of
+quiet, stateful problem that breaks at 3 a.m.; managed
+replication plus an explicit promotion step is operable by
+8 platform engineers.
+
+### 5.2 Sync versus async, and fail-open versus fail-closed
+
+Replication is asynchronous, typically under 1 second, spending
+0 ms of the 120 ms latency budget. A synchronous cache would be
+the worst latency trade of the three components even if it were
+offered: a payment touches Redis several times (merchant config,
+rate-limit check and increment, transaction lookup; assumption:
+3-6 cache operations per payment), so per-operation
+cross-region acknowledgement at 20-40 ms each would add
+60-240 ms and breach the NPCI 300 ms ceiling on cache traffic
+alone, to protect data that is mostly rebuildable. Async is not a
+compromise here; it is the correct design.
+
+The decision this component does force is what rate limiting does
+while Hyderabad Redis is promoting, and if counters arrive stale.
+The choice is fail-open with a floor, stated explicitly because
+the current-state FMEA flags exactly this decision. During the
+promotion window (typically under a minute once initiated, inside
+the RTO under 5 minutes budget), payment-api applies a static,
+conservative per-merchant ceiling from local configuration rather
+than either unlimited traffic (fail fully open, inviting abuse
+during the exact window attackers would choose) or rejecting all
+payments (fail closed, converting a cache promotion into a
+self-inflicted outage against the 99.99% mandate). Once promoted,
+counters resume from replicated state missing at most the last
+lag window of increments, typically under 1 second, which
+slightly under-counts recent traffic and is accepted. Merchant
+config cache misses during warm-up fall through to Aurora reads,
+which is why Aurora secondary read capacity in Hyderabad is sized
+for a cold-cache surge, not only steady state.
+
+### 5.3 Conflict resolution and consistency model
+
+No write-write conflicts exist: one writable primary in Mumbai,
+read-only secondary in Hyderabad, promotion moves the single
+writer. Consistency is read-your-write at the primary and
+eventually consistent, stale by replication lag, at the
+secondary. Application rules follow the data classes: rate-limit
+decisions in Mumbai use the primary only; Hyderabad reads before
+failover are for standby validation and synthetic checks, never
+for live enforcement; transaction lookups tolerate staleness
+because a miss or stale hit is verified against Aurora before any
+money decision. After promotion, Hyderabad is the primary and
+Mumbai, when it returns, rejoins as a secondary and resynchronises;
+counters written in Hyderabad during the incident are the
+surviving values, and Mumbai's pre-failure counter state is
+discarded rather than merged, because merging counters from two
+epochs double-counts. That discard is safe precisely because
+counters are enforcement hints, not ledger state.
+
+### 5.4 Failure modes
+
+- **Promotion delay or failure.** No automatic cross-region
+  failover exists; a missed or failed promotion leaves Hyderabad
+  read-only while compute is ready. Promotion is therefore an
+  explicit, timed step in the failover runbook with a named
+  owner, rehearsed in drills, and its typical under-a-minute
+  duration is measured, not assumed.
+- **Cold or stale cache after promotion.** Merchant config cache
+  may be warm (replicated) but transaction lookups churn fast;
+  a miss storm hits Aurora. Mitigation is the Aurora read
+  headroom above plus request coalescing in payment-api
+  (assumption: to be confirmed in code), and synthetic warm-up
+  of top-merchant configs during failover validation.
+- **Evictions or memory pressure in Hyderabad.** A secondary
+  sized identically but holding replicated data plus failover
+  load can evict under pressure, silently degrading hit rate.
+  Eviction rate in Hyderabad is alarmed as a readiness signal.
+- **Lag growth under write-heavy load.** Counter increments at
+  1,200 TPS peak are small writes but numerous; lag beyond a
+  few seconds means promoted counters under-count materially
+  and config changes propagate slowly. Thresholds below.
+- **Split-brain promotion.** Promoting Hyderabad while Mumbai
+  still accepts cache writes forks counter state. As with
+  Aurora, fencing checks from the Day 9 split-brain section gate
+  promotion; the consequence here is miscounted rate limits, not
+  forked money, which is why Redis promotion may proceed on a
+  lower certainty threshold than Aurora promotion in the
+  runbooks, a deliberate asymmetry.
+
+### 5.5 Monitoring
+
+Primary metric: `GlobalDatastoreReplicationLag` (CloudWatch;
+metric name as recorded in the research notes, to be confirmed
+against the live console at implementation). Warn at 5 seconds
+sustained for 2 minutes; page at 15 seconds sustained for
+1 minute, matching the other links so operators learn one set of
+numbers. The impact at those thresholds is lower than Aurora or
+DynamoDB (stale counters and config, not money), and the page is
+justified by what lag signals about link or cluster health
+generally, since all three links share the Mumbai-Hyderabad path.
+Supporting metrics: evictions and memory utilisation in both
+regions, connected clients and command latency at the primary,
+cache hit rate for merchant config, and promotion duration in
+every drill against the under-a-minute typical figure.
+
+## 6. Consolidated thresholds, Day 9 placeholders, assumptions
+
+One threshold set across all three payment-path links, sized from
+the section 2 exposure arithmetic at 1,200 TPS peak:
+
+| Link | Metric | Warn | Page | First operator action |
+| --- | --- | --- | --- | --- |
+| Aurora Global Database | `AuroraGlobalDBReplicationLag` | 5 s for 2 min | 15 s for 1 min; 45 s immediately | Shed settlement batch load; declare RPO incident at page |
+| DynamoDB Global Tables | `ReplicationLatency` | 5 s for 2 min | 15 s for 1 min | Tighten retry handling; defer voluntary failover |
+| ElastiCache Global Datastore | `GlobalDatastoreReplicationLag` | 5 s for 2 min | 15 s for 1 min | Check link/cluster health; verify counter staleness impact |
+
+At typical sub-second lag all three links hold RPO under 1 minute
+with roughly two orders of magnitude of margin, and none spends
+any of the 120 ms latency headroom under the NPCI 300 ms ceiling,
+so P99 stays at 180 ms in normal operation. RTO under 5 minutes
+is served by removing work from the critical path: DynamoDB
+needs no promotion, Aurora and Redis promotions typically
+complete in under a minute each once initiated and run in
+parallel with DNS and compute tracks, and warm secondaries avoid
+scale-up during the window. None of these numbers is credited as
+proven until drills measure them; they are planning budgets
+consistent with the active-passive design.
+
+**Day 9 placeholders, not decided here:** MSK replication
+(Replicator versus MirrorMaker 2, topic scope, offset translation
+and failback), S3 Cross-Region Replication (Replication Time
+Control scope, delete-marker policy, KMS arrangement), the CAP
+theorem analysis per component, split-brain fencing procedure
+that gates Aurora and Redis promotion, failback reverse
+replication sequences, and `sequence-diagrams.md` (normal write,
+normal read, failover write, failover read, reconciliation after
+failback, at least one diagram per component). The brief's
+1,500-word floor for this deliverable covers Day 8 and Day 9
+together; this Day 8 core already exceeds it for the three
+components above, and Day 9 completes the remaining components
+rather than padding these.
+
+**Assumptions and open questions.** Labelled assumptions: 5-15 ms
+secondary processing in the synchronous-commit estimate; 2-3
+sequential Aurora commits and 3-6 Redis operations per payment;
+idempotency retention of at least 24 hours; request coalescing in
+payment-api. Unverified, carried forward: db.r6g availability and
+pricing in ap-south-2; Aurora PostgreSQL 15.4 global-database
+version compatibility; exact `rds.global_db_rpo` semantics;
+current Redis engine version and node family against the Global
+Datastore supported list; the ElastiCache lag metric name against
+the live console; measured Mumbai-Hyderabad RTT distribution to
+replace the brief's 15-25 ms figure. Each closes by measurement
+or documentation check before the corresponding Terraform module
+is finalised, and any that cannot close is reported as a gap, not
+assumed away.
