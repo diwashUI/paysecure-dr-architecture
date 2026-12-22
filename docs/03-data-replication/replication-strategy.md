@@ -233,3 +233,156 @@ Hyderabad, and promotion-drill timings recorded against the
 RTO under 5 minutes budget. Thresholds are design choices sized
 from the exposure arithmetic in section 2, to be tuned against
 drill measurements, not AWS defaults.
+
+## 4. DynamoDB: Global Tables for sessions and idempotency keys
+
+### 4.1 Mechanism and justification
+
+DynamoDB holds sessions and idempotency keys at 10,000 RCU /
+5,000 WCU provisioned today. The mechanism is Global Tables in
+multi-Region eventual consistency mode: each region holds a
+replica table, applications use the regional endpoint, replication
+is asynchronous with a newly written item usually propagated
+within about a second, conflicts resolve by last writer wins at
+item level, and there is no SLA on replication latency (sources in
+the research notes). Mumbai-Hyderabad Global Tables availability
+was evidenced on Day 3 and nothing since contradicts it. Capacity
+planning must cover replicated writes landing in Hyderabad on top
+of the current provisioned shape, at current replicated-write
+pricing; the brief's 1.5x replicated-WCU figure is outdated since
+the November 2024 price cut (see deliberate-errors-found.md), and
+exact ap-south-1 and ap-south-2 unit prices are cost-model work.
+
+Global Tables is the right mechanism for idempotency specifically
+because it is the only one of the three stores that is writable in
+both regions without promotion. During a Mumbai loss, Hyderabad
+services use their local replica immediately; there is no
+promotion step in the RTO critical path for this component, and
+merchant retries landing in Hyderabad find the keys Mumbai wrote
+seconds earlier. The price is the propagation window analysed
+below, and the design pays it knowingly because the alternative,
+keeping idempotency only in Aurora, would put a ledger-database
+write on every payment attempt including rejected ones, and would
+still need cross-region replication of that state.
+
+### 4.2 Sync versus async, and the one-second window
+
+There is no synchronous option to evaluate for this pair.
+Multi-Region strong consistency would give zero RPO for
+acknowledged writes by synchronously replicating to at least one
+other region, but as checked on 17 Dec 2026 it requires exactly
+three participating regions from a supported list that includes
+Mumbai and Singapore but not Hyderabad, and a witness region
+would store replicated write data outside India. It also does not
+support TTL, local secondary indexes, or transactions, which
+matters for session data. It is recorded as a revisit item if
+Hyderabad joins the supported list without an offshore witness;
+until then the design runs on eventual consistency and says so.
+
+The residual risk is precise. At peak 1,200 TPS, about 1,200
+idempotency writes are inside the roughly 1-second propagation
+window at any moment. A duplicate charge needs more than that: the
+same merchant must retry the same payment, the retry must land in
+Hyderabad (in normal operation it does not, since Mumbai serves;
+the realistic path is a failover inside the window), and it must
+arrive before the original key replicates. That is a small subset
+of a small window, but small is not zero, and duplicate charges
+are the failure merchants and regulators remember. Three
+mitigations stack. First, item design (section 4.3) makes the
+losing write harmless in most interleavings. Second, the Aurora
+ledger carries a unique constraint on (merchant, idempotency key)
+written in the same state change that records the payment, so the
+ledger itself refuses a second execution even if the DynamoDB
+item is temporarily wrong; after promotion, Hyderabad's Aurora is
+that backstop. Third, every suspected duplicate is a
+reconciliation break with a named owner and a merchant-visible
+resolution, never a silent auto-adjustment. Latency cost in
+normal operation is 0 ms of the 120 ms budget: the conditional
+put is local to Mumbai, and replication happens off the request
+path.
+
+### 4.3 Conflict resolution and consistency model
+
+Last writer wins is safe only if the item design makes the losing
+write harmless. The rules, consistent with the active-active
+design, are:
+
+- **Idempotency items are write-once in effect.** The key is a
+  hash of merchant identity plus the client's idempotency key.
+  The first writer creates the item with a conditional put
+  (`attribute_not_exists`) in state `IN_PROGRESS`, storing a hash
+  of the request payload. Completion updates the same item to
+  `COMPLETED` with the transaction reference. State only moves
+  forward, `IN_PROGRESS` to `COMPLETED`, never back, and a
+  completed item is never deleted inside its retention window, so
+  last writer wins can never resurrect a spent key or reopen a
+  completed payment. A retry that finds `COMPLETED` replays the
+  stored response; a retry that finds `IN_PROGRESS` waits briefly
+  and re-reads, then returns a retryable error rather than
+  executing in parallel. If two regions somehow both execute, the
+  payload hash and transaction reference mismatch is detected as
+  a reconciliation break, and the Aurora unique constraint is the
+  backstop that stops money moving twice.
+- **Sessions are disposable.** A session written in Mumbai and
+  read in Hyderabad may be missing for about a second; the
+  merchant portal re-authenticates rather than failing. Sessions
+  carry no payment authority, so last writer wins on session
+  attributes is acceptable, and session loss on failover is a
+  user-experience event, not a data-loss event.
+- **No counters in DynamoDB.** Anything that increments (rate
+  limits, velocity checks) stays out of last-writer-wins storage,
+  because two concurrent increments collapse into one. Counters
+  live in Redis (section 5) or are derived from Aurora state.
+
+Consistency is eventual across regions, with read-your-write
+inside the writing region for the conditional-put flow. No
+cross-region read is ever treated as authoritative for money
+movement; DynamoDB decides who may attempt execution, Aurora
+decides what actually happened.
+
+### 4.4 Failure modes
+
+- **Propagation lag beyond about 1 second.** There is no
+  replication-latency SLA, so lag can grow under load or during
+  an AWS-side event. The idempotency window widens linearly:
+  5 seconds of lag at peak puts about 6,000 keys in flight.
+  Alarming is in section 4.5; the operator response is to treat
+  sustained lag as elevated duplicate-charge risk, tighten retry
+  handling, and avoid voluntary failover until lag recovers.
+- **Capacity throttling in Hyderabad.** Replicated writes consume
+  Hyderabad capacity; if the replica is under-provisioned,
+  replication itself throttles and lag grows silently. Replica
+  capacity is sized for peak replicated writes plus failover
+  serving load, and throttling in either region pages.
+- **Hot partition on a large merchant.** A single merchant's
+  retry storm concentrates on few keys. Conditional puts remain
+  correct, but latency on those items rises; per-merchant rate
+  limiting in Redis is the first defence.
+- **Failover inside the propagation window.** Covered in
+  section 4.2: mitigated by item design, the Aurora unique
+  constraint, and reconciliation, not eliminated. The runbook
+  for primary-region failure includes comparing DynamoDB state
+  against Aurora transactions and NPCI/bank records for the
+  affected window before honouring retries at full speed.
+- **TTL and retention mistakes.** Idempotency items must outlive
+  any plausible merchant retry horizon; a TTL shorter than that
+  reopens duplicate execution after expiry. Retention is set
+  deliberately (assumption: at least 24 hours, to be confirmed
+  against merchant retry behaviour) and expiry of `COMPLETED`
+  items inside the window is alarmed as a configuration error.
+
+### 4.5 Monitoring
+
+Primary metric: `ReplicationLatency` in CloudWatch, per
+region pair and table. Warn at 5 seconds sustained for 2 minutes;
+page at 15 seconds sustained for 1 minute, on the same exposure
+logic as Aurora (15 seconds at peak is about 18,000 keys in
+flight, a quarter of the 60-second RPO spent on this link alone).
+Supporting metrics: consumed read/write capacity against
+provisioned limits in both regions, throttled requests (any
+sustained throttling pages, because it directly manufactures
+replication lag), and conditional-put failure rate, where a
+spike means either a retry storm or duplicate attempts and either
+way a human should look. Session-table lag uses the same
+thresholds for operational simplicity, with the understanding
+that its impact is re-authentication, not money.
