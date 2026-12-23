@@ -220,7 +220,7 @@ sequenceDiagram
     participant KH as MSK (Hyd)
     participant C as Consumers (Hyd, standby)
     participant A as Aurora
-    P->>KM: Transaction events, settlement triggers, audit (50k msg/s peak)
+    P->>KM: Transaction events, settlement triggers, audit (50,000 msg/s peak)
     KM--)Rep: Records, topic configs, ACLs, consumer offsets
     Rep--)KH: Replicated at new offsets, async
     Note over KM,KH: Mumbai lost, failover declared, epoch incremented

@@ -57,25 +57,32 @@ runbooks written to command-level precision.
 
 ## Status
 
-Day 8 of 15 (22 Dec 2026): data replication strategy core
+Day 9 of 15 (23 Dec 2026): data replication strategy complete
 ([replication-strategy.md](docs/03-data-replication/replication-strategy.md),
-4,877 words for Aurora Global Database, DynamoDB Global Tables, and
-ElastiCache Global Datastore: async decisions with latency arithmetic
-against the 120 ms budget under the NPCI 300 ms ceiling, single-writer
-Aurora/Redis and unavailable DynamoDB strong consistency for
-Mumbai-Hyderabad stated plainly, idempotency item design, fail-open
-with a floor for rate limiting, per-link lag warn/page thresholds).
-MSK, S3, CAP, split-brain, and sequence diagrams are Day 9. Earlier:
-Day 7 active-active design (4,557 words) and comparison matrix
-(1,824 words) recommending active-passive hot standby in Hyderabad
-now, built active-active-ready; Day 6 active-active diagram; Day 5
-active-passive design document (4,173 words) and replication research
-started; Day 4 active-passive diagram, region selection rationale, and
-compliance matrix started; Day 3 current-state analysis (2,330 words
-with FMEA) and ap-south-2 research; Day 2 current-state diagram; Day 1
-structure and requirements. Next: replication strategy completion
-(MSK, S3, CAP, split-brain) and sequence diagrams. Deliverables land
-day by day; see [CHANGELOG.md](CHANGELOG.md).
+9,571 words: Aurora Global Database, DynamoDB Global Tables,
+ElastiCache Global Datastore, MSK Replicator over MirrorMaker 2,
+and S3 Cross-Region Replication with Replication Time Control on
+settlement and backup buckets, each with sync/async latency
+arithmetic against the 120 ms budget under the NPCI 300 ms
+ceiling, conflict and consistency models, failure modes, and
+monitoring thresholds; CAP position per component and a
+seven-step split-brain fencing procedure gating promotion) and
+[sequence-diagrams.md](docs/03-data-replication/sequence-diagrams.md)
+(8 Mermaid diagrams: normal write/read, failover write/read,
+reconciliation after failback, plus MSK, S3, and DynamoDB
+close-ups). Honest limits kept: single-writer Aurora/Redis,
+DynamoDB strong consistency unavailable for Mumbai-Hyderabad,
+S3 a 15-minute-class mechanism outside the 60-second RPO.
+Earlier: Day 8 replication core; Day 7 active-active design
+(4,557 words) and comparison matrix (1,824 words) recommending
+active-passive hot standby in Hyderabad now, built
+active-active-ready; Day 6 active-active diagram; Day 5
+active-passive design (4,173 words); Day 4 active-passive
+diagram and region rationale; Day 3 current-state analysis
+(2,330 words with FMEA); Day 2 current-state diagram; Day 1
+structure and requirements. Next: DNS failover specification
+and data sovereignty mapping. Deliverables land day by day; see
+[CHANGELOG.md](CHANGELOG.md).
 
 ## Assumptions and limits
 

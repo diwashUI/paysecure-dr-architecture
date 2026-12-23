@@ -3,6 +3,41 @@
 All notable progress on the PaySecure multi-region DR architecture, day by
 day. Dates are December 2026.
 
+## Day 9 - 23 Dec 2026
+
+- Data replication strategy completed in docs/03-data-replication/
+  (replication-strategy.md now 9,571 words against the 1,500-word
+  floor): MSK Replicator chosen over MirrorMaker 2 (Hyderabad
+  availability since 18 Nov 2025 stated, fallback triggers named,
+  topic scope by loss tolerance, 200-400 Mbps envelope at
+  50,000 msg/s peak with labelled payload assumption, offset
+  translation and at-least-once consumer invariants, failback
+  bidirectional offset-sync carried as unverified), S3
+  Cross-Region Replication with Replication Time Control on
+  settlement and backup buckets only, plain CRR for reports and
+  exports, S3 stated plainly as a 15-minute-class mechanism not
+  counted toward RPO under 1 minute, delete markers not
+  replicated, per-region KMS keys, regeneration from Aurora as
+  the settlement-file answer. CAP theorem position per component
+  (Aurora CP, DynamoDB AP, Redis CP writer with fail-open floor,
+  MSK AP producing with CP settlement consumption, S3 AP) and a
+  seven-step split-brain fencing procedure gating promotion
+  (independent evidence, Singapore compute-only witness, lag
+  snapshot, fence before promote, epoch increment, dependency
+  order, declare and log), plus failback as planned switchover.
+  Consolidated thresholds extended to all five links.
+- Sequence diagrams (sequence-diagrams.md, 1,727 words, 8 Mermaid
+  diagrams): the five required flows (normal write, normal read,
+  failover write, failover read, reconciliation after failback)
+  plus component close-ups for MSK consumer resume, S3 settlement
+  regeneration, and the DynamoDB idempotency race; coverage table
+  confirms at least one diagram per component. Figures consistent
+  with the brief throughout (1,200 TPS peak, 180 ms P99, 300 ms
+  NPCI ceiling, RPO under 1 minute, RTO under 5 minutes), no
+  broken links, assumptions labelled, unverified items carried
+  forward (MSK Replicator limits and offset-sync conditions, lag
+  metric names, S3 reverse-replication loop behaviour).
+
 ## Day 8 - 22 Dec 2026
 
 - Data replication strategy core in docs/03-data-replication/
