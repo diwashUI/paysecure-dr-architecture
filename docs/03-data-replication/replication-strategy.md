@@ -1050,52 +1050,59 @@ without that report is half a recovery.
 
 ## 9. Consolidated thresholds and assumptions
 
-One threshold set across all three payment-path links, sized from
-the section 2 exposure arithmetic at 1,200 TPS peak:
+One threshold set across the four payment-path links, sized from
+the section 2 exposure arithmetic at 1,200 TPS peak, with S3 on
+its own 15-minute-class thresholds because it never promised
+the 60-second RPO:
 
 | Link | Metric | Warn | Page | First operator action |
 | --- | --- | --- | --- | --- |
 | Aurora Global Database | `AuroraGlobalDBReplicationLag` | 5 s for 2 min | 15 s for 1 min; 45 s immediately | Shed settlement batch load; declare RPO incident at page |
 | DynamoDB Global Tables | `ReplicationLatency` | 5 s for 2 min | 15 s for 1 min | Tighten retry handling; defer voluntary failover |
 | ElastiCache Global Datastore | `GlobalDatastoreReplicationLag` | 5 s for 2 min | 15 s for 1 min | Check link/cluster health; verify counter staleness impact |
+| MSK Replicator | Replication lag seconds (metric name to confirm) | 5 s for 2 min | 15 s for 1 min; 45 s immediately | Shed regenerable topics; check link/cluster health |
+| S3 CRR with RTC (settlement, backups) | `ReplicationLatency`, pending replication | 10 min latency | 15 min latency, or pending growing 30 min; KMS/policy failure immediately | Check replication role and KMS permissions; plan regeneration from Aurora |
+| S3 CRR plain (reports, exports) | Pending replication | 1 h pending | 4 h pending, or any failure event | Check replication role and KMS permissions |
 
-At typical sub-second lag all three links hold RPO under 1 minute
-with roughly two orders of magnitude of margin, and none spends
-any of the 120 ms latency headroom under the NPCI 300 ms ceiling,
-so P99 stays at 180 ms in normal operation. RTO under 5 minutes
-is served by removing work from the critical path: DynamoDB
-needs no promotion, Aurora and Redis promotions typically
-complete in under a minute each once initiated and run in
-parallel with DNS and compute tracks, and warm secondaries avoid
-scale-up during the window. None of these numbers is credited as
-proven until drills measure them; they are planning budgets
-consistent with the active-passive design.
-
-**Day 9 placeholders, not decided here:** MSK replication
-(Replicator versus MirrorMaker 2, topic scope, offset translation
-and failback), S3 Cross-Region Replication (Replication Time
-Control scope, delete-marker policy, KMS arrangement), the CAP
-theorem analysis per component, split-brain fencing procedure
-that gates Aurora and Redis promotion, failback reverse
-replication sequences, and `sequence-diagrams.md` (normal write,
-normal read, failover write, failover read, reconciliation after
-failback, at least one diagram per component). The brief's
-1,500-word floor for this deliverable covers Day 8 and Day 9
-together; this Day 8 core already exceeds it for the three
-components above, and Day 9 completes the remaining components
-rather than padding these.
+At typical sub-second lag the four payment-path links hold RPO
+under 1 minute with roughly two orders of magnitude of margin,
+and none spends any of the 120 ms latency headroom under the
+NPCI 300 ms ceiling, so P99 stays at 180 ms in normal operation.
+RTO under 5 minutes is served by removing work from the critical
+path: DynamoDB and S3 need no promotion, Aurora and Redis
+promotions typically complete in under a minute each once
+initiated and run in parallel with DNS and compute tracks, MSK
+consumers resume against replicated offsets with idempotent
+processing, and warm secondaries avoid scale-up during the
+window. The fencing checks in section 8.3 are the one deliberate
+addition to that path, and they are there because a fast wrong
+promotion is worse than a slower right one. None of these
+numbers is credited as proven until drills measure them; they
+are planning budgets consistent with the active-passive design.
+The companion [sequence-diagrams.md](sequence-diagrams.md)
+draws the normal write, normal read, failover write, failover
+read, and reconciliation-after-failback flows, with at least
+one diagram per component.
 
 **Assumptions and open questions.** Labelled assumptions: 5-15 ms
 secondary processing in the synchronous-commit estimate; 2-3
 sequential Aurora commits and 3-6 Redis operations per payment;
 idempotency retention of at least 24 hours; request coalescing in
-payment-api. Unverified, carried forward: db.r6g availability and
-pricing in ap-south-2; Aurora PostgreSQL 15.4 global-database
-version compatibility; exact `rds.global_db_rpo` semantics;
-current Redis engine version and node family against the Global
-Datastore supported list; the ElastiCache lag metric name against
-the live console; measured Mumbai-Hyderabad RTT distribution to
-replace the brief's 15-25 ms figure. Each closes by measurement
-or documentation check before the corresponding Terraform module
-is finalised, and any that cannot close is reported as a gap, not
+payment-api; MSK average record size 0.5-1 KB behind the
+200-400 Mbps envelope; audit records backed by Aurora or an
+Aurora outbox; S3 bucket classes and SSE-KMS usage; schema
+management arrangement for MSK; human promotion decision until
+drill data justifies automation. Unverified, carried forward:
+db.r6g availability and pricing in ap-south-2; Aurora PostgreSQL
+15.4 global-database version compatibility; exact
+`rds.global_db_rpo` semantics; current Redis engine version and
+node family against the Global Datastore supported list; the
+ElastiCache and MSK Replicator lag metric names against the live
+console; MSK Replicator limits at 6 brokers and 50,000 messages
+per second, per-partition order preservation, and bidirectional
+offset-sync conditions for failback; S3 reverse-replication loop
+behaviour; measured Mumbai-Hyderabad RTT distribution to replace
+the brief's 15-25 ms figure. Each closes by measurement or
+documentation check before the corresponding Terraform module is
+finalised, and any that cannot close is reported as a gap, not
 assumed away.
