@@ -1,9 +1,10 @@
 # Data Replication Strategy
 
-Day 8 core, 22 Dec 2026: Aurora PostgreSQL, DynamoDB, and ElastiCache
-Redis. MSK, S3, the CAP theorem analysis, split-brain fencing, and the
-sequence diagrams are Day 9 work and are marked as placeholders in
-section 6; nothing in this document should be read as deciding them.
+Complete, Days 8-9, 22-23 Dec 2026: Aurora PostgreSQL, DynamoDB,
+ElastiCache Redis, MSK Kafka, and S3, plus the CAP theorem analysis
+and split-brain fencing procedure in section 8. The companion
+[sequence-diagrams.md](sequence-diagrams.md) draws the normal,
+failover, and reconciliation flows decided here.
 This strategy implements the topology recommendation in
 [comparison-matrix.md](../02-multi-region-design/comparison-matrix.md)
 (active-passive hot standby in Hyderabad, built active-active-ready)
@@ -32,6 +33,8 @@ that exposed transactions are lost revenue.
 | Aurora PostgreSQL 15.4 (transactions, merchant configs, tokenised card data, settlement batches) | Aurora Global Database, storage-level replication | Asynchronous, typical lag under 1 second | Read-only secondary cluster until promoted | None: single writer in Mumbai |
 | DynamoDB (sessions, idempotency keys; 10,000 RCU / 5,000 WCU today) | Global Tables, multi-Region eventual consistency | Asynchronous, usually propagated within about 1 second, no replication-latency SLA | Full replica, writable in principle, unused while Mumbai serves | Last writer wins at item level, made harmless by item design |
 | ElastiCache Redis cluster mode (merchant config cache, rate-limit counters, transaction lookups) | Global Datastore | Asynchronous, typically under 1 second | Read-only secondary until explicitly promoted | None: single writable primary in Mumbai |
+| MSK Kafka, 6 brokers, about 50,000 msg/s peak, 7-day retention (transaction events, settlement triggers, webhooks, audit) | MSK Replicator (MirrorMaker 2 as documented fallback) | Asynchronous, off the payment path | Standby cluster with replicated topics and consumer-group offsets | None: single producer region; consumers idempotent against re-read records |
+| S3 (reports, exports, settlement files, backups) | Cross-Region Replication, Replication Time Control on settlement and backup buckets | Asynchronous, 15-minute class even with RTC | Versioned replica buckets, nothing to promote | Versioning retains both copies; delete markers do not replicate |
 
 Three honest limits shape everything below, verified in the Day 5
 research and restated here so this document cannot be misread.
@@ -183,7 +186,7 @@ reporting and merchant-portal reads may use the secondary and
 accept sub-second staleness. After promotion, Hyderabad becomes
 the single writer and the same rules apply with regions swapped;
 at no point do both clusters accept writes, and fencing the old
-writer during a partition is Day 9 split-brain work, referenced
+writer during a partition is the section 8 procedure, referenced
 here so the dependency is explicit.
 
 ### 3.4 Failure modes
@@ -499,7 +502,7 @@ counters are enforcement hints, not ledger state.
   and config changes propagate slowly. Thresholds below.
 - **Split-brain promotion.** Promoting Hyderabad while Mumbai
   still accepts cache writes forks counter state. As with
-  Aurora, fencing checks from the Day 9 split-brain section gate
+  Aurora, fencing checks from the section 8 split-brain procedure gate
   promotion; the consequence here is miscounted rate limits, not
   forked money, which is why Redis promotion may proceed on a
   lower certainty threshold than Aurora promotion in the
@@ -521,7 +524,214 @@ regions, connected clients and command latency at the primary,
 cache hit rate for merchant config, and promotion duration in
 every drill against the under-a-minute typical figure.
 
-## 6. Consolidated thresholds, Day 9 placeholders, assumptions
+## 6. MSK Kafka: MSK Replicator, MirrorMaker 2 as fallback
+
+### 6.1 Mechanism and justification
+
+MSK carries transaction events, settlement triggers, webhook
+dispatch, and audit ingestion at about 50,000 messages per second
+peak on 6 brokers with 7-day retention. None of that is on the
+synchronous payment path (the merchant response does not wait for
+a consumer), but losing the tail of it on failover loses
+settlement triggers and audit evidence, so it replicates.
+
+The mechanism is MSK Replicator from the Mumbai cluster to a
+standby cluster in Hyderabad. Replicator is the managed option:
+it scales its own replication resources and replicates topic
+configurations, ACLs, and consumer-group offsets alongside the
+records. Hyderabad availability is evidenced, not assumed: the
+AWS announcement of 18 Nov 2025 added MSK Replicator in Hyderabad
+and also lists Mumbai (source in the research notes). That date
+matters and is stated plainly: the service has been available in
+the DR region for about a month at design time, so limits at this
+cluster shape are an open verification item below, not a fact
+this document invents.
+
+MirrorMaker 2, Apache Kafka's Connect-based replicator (source,
+checkpoint, and heartbeat connectors, topic prefixing by default,
+translated offsets when offset sync is enabled), is the documented
+fallback, not a co-equal choice. It would run on infrastructure
+PaySecure operates, including MSK Connect, and buys control
+Replicator does not offer, at the cost of owning connector
+scaling, upgrades, and failure recovery with 8 platform
+engineers. AWS guidance positions Replicator as generally
+preferred for same-account MSK-to-MSK replication, and nothing in
+PaySecure's topic set needs MirrorMaker-only control. The
+fallback triggers are stated now so the choice can be revisited
+on evidence: Replicator cannot sustain the throughput envelope
+below, its offset-sync conditions cannot support the failback
+design in section 6.4, or a required topic feature is
+unsupported. Until one of those is shown, Replicator is the
+design and MirrorMaker 2 is not built.
+
+Topic scope is decided by loss tolerance, not by convenience:
+
+| Topic class | Replicate | Loss tolerance and reason |
+| --- | --- | --- |
+| Settlement triggers | Yes | A lost trigger delays merchant payout; a duplicated trigger must never pay twice (section 6.3) |
+| Transaction events | Yes | Downstream reconciliation and reporting rebuild from these; gaps become reconciliation breaks |
+| Audit ingestion | Yes | Audit evidence must survive the region it describes; gaps are a compliance finding, not just data loss |
+| Webhook dispatch | Yes | Merchants act on webhooks; duplicates are absorbed by merchant-side idempotency keys, loss is not recoverable |
+| Notification and other regenerable events | Yes, lower priority | Regenerable from Aurora state; replicated because the marginal cost is small, shed first under replication pressure |
+
+The brief does not give a per-topic message split or payload
+sizes, so throughput is sized as an envelope with labelled
+assumptions: at 50,000 messages per second peak and an assumed
+0.5-1 KB average record, replication traffic is roughly
+200-400 Mbps, consistent with the active-active diagram's
+bandwidth envelope. Average load scales down with the roughly
+250 TPS business-hours average against 1,200 TPS peak, but the
+replicator and the Hyderabad cluster are sized for peak plus
+catch-up headroom, because a replicator that falls behind at
+peak and catches up overnight has already spent the RPO during
+the hours that matter. Hyderabad brokers and storage are sized
+to serve the full peak as producers after failover, not only to
+receive replication; a standby that can receive but not serve
+fails the RTO under 5 minutes budget the same way a cold Aurora
+secondary would. The 7-day retention is mirrored in Hyderabad,
+so a failover does not shorten the replay window consumers and
+auditors rely on.
+
+### 6.2 Sync versus async, and what the RPO means for events
+
+Replication is asynchronous and spends 0 ms of the 120 ms
+latency budget: producers acknowledge against the Mumbai cluster
+only, and no merchant response waits for Hyderabad. A
+synchronous cross-region produce is not a real option to weigh
+here. It would put the 15-25 ms Mumbai-Hyderabad round trip,
+plus target-cluster write time, on every event publish; at
+50,000 messages per second that is a throughput and tail-latency
+problem before it is a correctness benefit, and the events
+themselves are consequences of payments that Aurora has already
+committed. The ledger is the record; the event stream is derived
+from it. That ordering is what makes asynchronous event
+replication safe: any event lost in the replication tail
+corresponds to a transaction Aurora either has (regenerate the
+event during reconciliation) or does not have (the payment did
+not commit, and there is nothing to settle or audit beyond the
+attempt records in DynamoDB).
+
+Sized at peak, a 1-second replication lag puts about 50,000
+records in flight, 5 seconds about 250,000, and the full
+60-second RPO edge about 3 million. Those numbers look alarming
+next to the Aurora figures and must not be read the same way:
+records are not transactions, one transaction emits several
+events, and the recoverable-from-Aurora argument above applies
+to nearly all of them. The exceptions are audit records of
+actions that exist nowhere else, which is why audit ingestion
+replicates in the highest-priority class and why the application
+rule is that audit-worthy actions write their record to Aurora
+(or an Aurora-backed outbox, assumption: to be confirmed against
+the audit-logger design) rather than only to Kafka. Kafka is
+never the sole copy of anything the business cannot regenerate.
+
+### 6.3 Conflict resolution and consistency model
+
+There are no write-write conflicts in normal operation: Mumbai
+is the single producer region, Hyderabad topics receive
+replication only, and producers switch region only as part of a
+declared failover. The consistency problem is not conflict, it
+is offset translation. Replicated records land at different
+offsets on the Hyderabad cluster, consumer-group offset
+replication is asynchronous, and a consumer resuming in Hyderabad
+after failover may re-read some records it already processed in
+Mumbai, or, if offsets were translated ahead of the records it
+actually processed, skip some. The realistic guarantee across
+failover is at-least-once delivery with a re-read window, and
+the design states it that way rather than promising
+exactly-once it cannot deliver.
+
+Three invariants make at-least-once safe. First, every consumer
+is idempotent: settlement triggers carry the settlement batch
+identity and are applied against Aurora state that refuses a
+second payout for the same batch, webhook dispatch carries the
+merchant idempotency key, and audit ingestion deduplicates on
+the event identity. A re-read record is a no-op, verified in
+drills, not a hope. Second, ordering is relied on only within a
+partition keyed by merchant or transaction identity; no consumer
+assumes a global order across topics or partitions, and
+cross-region clock comparison is never used to order events.
+Whether Replicator preserves per-partition order into the target
+topic is a verification item; consumers are written to tolerate
+the answer being no for the failover boundary records. Third,
+settlement runs under the single-runner lease with fencing
+epoch from the active-active design, so even if both regions'
+consumers briefly run during a partition, only the lease holder
+pays out, and the epoch rejects work from the fenced side.
+
+### 6.4 Failure modes and failback
+
+- **Replication lag growth at peak.** Lag converts directly into
+  event RPO. Response mirrors Aurora: shed the regenerable
+  topic class first, page on the thresholds below, and treat
+  sustained lag as an RPO incident. Voluntary failover is
+  deferred until lag recovers, because failing over into a
+  stale event stream manufactures reconciliation work.
+- **Hyderabad cluster unavailable or throttling.** Mumbai keeps
+  serving; replication backs up against the 7-day retention, so
+  catch-up is possible for days, but DR readiness is degraded
+  the whole time and alarmed as such. Storage sizing in
+  Hyderabad must absorb catch-up bursts on top of live
+  replication.
+- **Schema or ACL drift.** Replicator copies topic
+  configurations and ACLs, but schema registry contents and
+  application-level topic creation are PaySecure's
+  responsibility (assumption: schema management arrangement to
+  be confirmed). A Hyderabad consumer that cannot deserialise
+  replicated records fails the failover at the worst moment, so
+  schema parity is a drill check, and topic creation is
+  infrastructure-as-code in both regions, never console clicks
+  in one.
+- **Poison records replicate faithfully.** A malformed record
+  that crashes a Mumbai consumer will crash the Hyderabad one
+  after failover. Dead-letter handling and consumer quarantine
+  are application requirements in both regions, and replay
+  tooling must be able to skip a named offset range.
+- **Failback and bidirectional replication.** Returning to
+  Mumbai needs replication in the reverse direction for records
+  produced in Hyderabad during the incident, without loops
+  (records replicated Mumbai to Hyderabad must not replicate
+  back as new). Secondary summaries of the AWS documentation
+  describe paired replicators with identical topic names as the
+  bidirectional arrangement, with conditions on offset sync;
+  this is unverified and is the single most important MSK item
+  to confirm before implementation, because the alternative,
+  rebuilding Mumbai topics and replaying from Aurora, is a
+  different failback runbook. Until verified, the failback
+  design in section 8 assumes reverse replication is configured
+  and loop prevention is proven in a drill, and says so.
+- **Split-brain producing.** If a partition leads both regions
+  to accept producers, both event streams are real and neither
+  is discarded. Settlement and audit consumers reconcile by
+  identity against Aurora, which is why the fencing procedure
+  in section 8 gates producer switch-over on the same certainty
+  as Aurora promotion for settlement topics, while webhook and
+  notification producers may switch earlier.
+
+### 6.5 Monitoring
+
+Primary signal: replication lag in seconds between the clusters,
+per topic class where the tooling exposes it. The exact
+CloudWatch metric name for MSK Replicator lag is a verification
+item against the live console at implementation; the thresholds
+are decided now so the alarm design does not wait on the name.
+Warn at 5 seconds sustained for 2 minutes; page at 15 seconds
+sustained for 1 minute for settlement, transaction-event, and
+audit classes, matching the other payment-path links so
+operators learn one set of numbers; page immediately at
+45 seconds. At 50,000 messages per second, 15 seconds is about
+750,000 records in flight, which is why the page is justified
+even though most records are regenerable: lag that large signals
+link or cluster trouble that is probably also hurting the Aurora
+and DynamoDB links sharing the Mumbai-Hyderabad path.
+Supporting metrics: replicator throughput against the
+200-400 Mbps envelope, Hyderabad broker storage and under-
+replicated partitions, consumer-group lag in Hyderabad for the
+standby consumers kept warm for validation, and offset-sync
+freshness. Thresholds are design choices to be tuned against
+drill measurements, not AWS defaults.
+
+## 9. Consolidated thresholds and assumptions
 
 One threshold set across all three payment-path links, sized from
 the section 2 exposure arithmetic at 1,200 TPS peak:
