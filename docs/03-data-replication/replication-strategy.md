@@ -731,6 +731,167 @@ standby consumers kept warm for validation, and offset-sync
 freshness. Thresholds are design choices to be tuned against
 drill measurements, not AWS defaults.
 
+## 7. S3: Cross-Region Replication, deliberately off the payment path
+
+### 7.1 Mechanism and justification
+
+S3 holds reports, exports, settlement files, and backups. The
+brief does not enumerate buckets, so the bucket classes below are
+a labelled design assumption to be confirmed against the actual
+account; the replication decisions attach to the class, not the
+bucket name, so renaming buckets does not change the design.
+
+The mechanism is S3 Cross-Region Replication (CRR) from Mumbai
+buckets to versioned replica buckets in Hyderabad. Versioning is
+enabled on both sides, as CRR requires. S3 was in Hyderabad at
+region launch and Mumbai-to-Hyderabad CRR is evidenced from the
+Day 3 research, including a bi-directional walkthrough; unlike
+MSK Replicator, this is a mature capability in the DR region and
+no availability caveat applies.
+
+Replication Time Control (RTC) is enabled selectively, and the
+selectivity is the decision. RTC makes replication predictable:
+most objects in seconds, 99.99% within 15 minutes, backed by an
+SLA of 99.9% of objects within 15 minutes in a billing month,
+with replication metrics and event notifications. It also costs
+more per object and per gigabyte. Settlement files and backups
+get RTC, because after a Mumbai loss the first operational
+questions are "where is the latest settlement file" and "what
+can we restore from", and a predictable 15-minute bound answers
+them. Reports and exports use plain CRR: they are regenerable
+from Aurora, nobody's payout waits on them, and paying RTC
+prices for predictability nobody needs is exactly the kind of
+spend the cost model should reject. Existing objects are brought
+across with S3 Batch Replication at setup; CRR alone only
+replicates new writes, and a replica bucket missing history is a
+restore path that fails on first use.
+
+### 7.2 Sync versus async, and the honest RPO exception
+
+S3 replication is asynchronous, and even with RTC it is a
+15-minute-class mechanism against a 60-second RPO. This document
+states the consequence without softening it: S3 does not meet
+RPO under 1 minute, is not counted toward it, and must never be
+the only home of anything needed inside a minute. That is
+acceptable only because of where S3 sits. Everything the
+payment path needs inside the RPO lives in Aurora, DynamoDB,
+Redis, or MSK. Settlement files are regenerable from Aurora
+settlement state if the newest copy has not landed in Hyderabad;
+reports and exports are regenerable from Aurora and transaction
+events; backups are a restore path measured in hours, where a
+15-minute replication bound is not the limiting factor. The
+application rule that enforces this is simple and auditable: no
+code path may write an object to S3 and then depend on reading
+it from Hyderabad inside 15 minutes. Any future feature that
+needs that must put the data in Aurora or DynamoDB instead, and
+the rule is recorded here so a later design cannot quietly break
+the RPO story.
+
+Latency cost to payments is 0 ms of the 120 ms budget: nothing
+in the request path reads or writes S3 synchronously. If a
+future receipt or invoice feature writes to S3 during a payment,
+it writes to the Mumbai bucket asynchronously after the merchant
+response, or it does not ship.
+
+### 7.3 Conflict resolution, consistency, and the delete decision
+
+S3 is eventually consistent across regions for replicated
+objects, with versioning as the conflict mechanism: if the same
+key is written in both regions (possible only during a partition
+or a failback overlap, since Mumbai is the single writer in
+normal operation), both versions are retained in the replica
+bucket and neither silently destroys the other. Resolution is by
+class: settlement files and reports are regenerable, so the
+Aurora-derived regeneration wins and the divergent object is
+kept for audit; backups are immutable once written, so a
+same-key conflict indicates a process failure and is
+investigated, never auto-resolved.
+
+The most consequential S3 decision is what does not replicate.
+Delete-marker replication is disabled: a delete in Mumbai,
+accidental, malicious, or ransomware-driven, does not propagate
+as a delete in Hyderabad. Replica-modification sync is likewise
+off, so changes to replicas do not flow back. The reasoning is
+the corruption argument from the Aurora section applied to
+objects: replication that faithfully copies destruction is not
+a backup. The Hyderabad replica buckets are the copy a
+Mumbai-region destructive event cannot reach, and that property
+exists only if deletion does not replicate and bucket policies
+deny delete on the replicas to every principal except a
+break-glass role. The cost of this choice is stated too:
+legitimate deletions (retention expiry, data-subject erasure)
+must be executed in both regions explicitly, tracked as a
+two-region operation, or Hyderabad quietly retains data Mumbai
+deleted, which is its own compliance problem. Retention and
+erasure runbooks therefore name both buckets, and a periodic
+reconciliation listing compares them.
+
+Encryption arrangement: SSE-KMS with a separate customer-managed
+key in each region (assumption: current buckets use SSE-KMS, as
+the current state lists KMS in the security boundary; to be
+confirmed). The replication role needs decrypt permission on the
+Mumbai key and encrypt permission on the Hyderabad key, and the
+classic silent failure of CRR is exactly this permission pair
+being wrong, so replication failure metrics are alarmed below
+rather than discovered during a restore. Multi-region keys are
+the alternative and are rejected for replica buckets: a key
+whose material and policy span both regions weakens the
+"Hyderabad copy survives a Mumbai compromise" property that
+justifies the replica, and the key-compromise runbook assumes
+regional keys can be revoked independently.
+
+### 7.4 Failure modes
+
+- **Replication silently failing on KMS or policy.** Objects
+  accumulate as pending or failed while buckets look healthy.
+  This is the highest-probability S3 failure and is alarmed on
+  pending and failed replication metrics, not on bucket health.
+- **Mumbai loss inside the RTC window.** The newest settlement
+  file may exist only in Mumbai. Response is regeneration from
+  Hyderabad Aurora state, rehearsed in drills, with the
+  regenerated file reconciled against settlement batches before
+  use. Nothing waits for S3 to catch up.
+- **Ransomware or mass deletion in Mumbai.** Delete markers do
+  not replicate and replica deletes are policy-denied, so
+  Hyderabad versions survive. Restore is from replica versions,
+  and the incident is handled by the ransomware runbook; this
+  section's job is only to guarantee the copy exists.
+- **Failback overlap.** When Mumbai returns, objects written in
+  Hyderabad during the incident need reverse replication.
+  Bi-directional CRR is evidenced as possible for this region
+  pair, but enabling it permanently reopens the
+  deletion-propagation question, so the design enables reverse
+  rules as part of the failback procedure with delete markers
+  still disabled, verifies counts and checksums, and returns to
+  one-way replication once Mumbai is primary again. Whether
+  replica objects re-replicate and create loops under this
+  arrangement is a drill verification item.
+- **Version sprawl and cost.** Versioning plus non-replicating
+  deletes means Hyderabad accumulates versions Mumbai has
+  expired. Lifecycle rules on replica buckets expire non-current
+  versions on a stated schedule, priced in the cost model, so
+  the safety property does not become an unbounded storage bill.
+
+### 7.5 Monitoring
+
+Primary metrics: `ReplicationLatency`, `BytesPendingReplication`,
+and `OperationsPendingReplication` per replication rule, plus
+replication-failure events. Thresholds reflect the 15-minute RTC
+class rather than the 60-second payment RPO, and using the
+payment-path 5/15-second numbers here would page operators for
+behaviour the service never promised. For RTC buckets
+(settlement, backups): warn when replication latency exceeds
+10 minutes sustained, page when it exceeds 15 minutes or pending
+operations grow for 30 minutes, because the SLA bound itself is
+being breached. For plain CRR buckets (reports, exports): warn
+at 1 hour of pending replication, page at 4 hours or on any
+replication-failure event. Any replication failure caused by
+KMS or policy pages immediately regardless of bucket class,
+because it does not self-heal. Supporting signals: replica
+bucket version counts against lifecycle expectations, and a
+weekly automated restore check that reads a named object version
+from Hyderabad, since an untested replica is a hypothesis.
+
 ## 9. Consolidated thresholds and assumptions
 
 One threshold set across all three payment-path links, sized from
