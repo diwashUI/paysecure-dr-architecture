@@ -892,6 +892,162 @@ bucket version counts against lifecycle expectations, and a
 weekly automated restore check that reads a named object version
 from Hyderabad, since an untested replica is a hypothesis.
 
+## 8. CAP theorem position and split-brain fencing
+
+### 8.1 What partition tolerance forces, per component
+
+A Mumbai-Hyderabad network partition is not hypothetical: the
+two regions are 15-25 ms apart on a link PaySecure does not
+control, and a partition is indistinguishable, from either side,
+from the other region having died. CAP says that during such a
+partition each store must choose consistency or availability;
+it cannot have both. The design choice is made per component,
+in advance, because the worst version of this decision is the
+one improvised at 3 a.m. The summary:
+
+| Component | During partition | CAP position | Why |
+| --- | --- | --- | --- |
+| Aurora (ledger) | Mumbai keeps writing; Hyderabad stays read-only and stale until fencing completes | CP: consistency over availability | A forked ledger is worse than a paused one; money state must have one history |
+| DynamoDB (idempotency, sessions) | Both replicas accept writes; last writer wins on heal | AP: availability over consistency | Item design plus the Aurora unique constraint make the losing write harmless (section 4.3) |
+| ElastiCache Redis (cache, counters) | Mumbai primary serves; Hyderabad read-only until promoted | CP for the writer role, with fail-open floor for enforcement | Counters are hints, not ledger state; promotion on lower certainty than Aurora is deliberate (section 5.4) |
+| MSK (events) | Mumbai produces; Hyderabad replication stalls, consumers there see a frozen stream | AP for producing, CP for settlement consumption | Events are regenerable from Aurora; settlement payout stays single-runner under lease and fencing epoch |
+| S3 (objects) | Mumbai writes; replication queues | AP, eventual | Off the payment path; versioning retains both sides of any overlap |
+
+Two clarifications keep this table honest. First, CAP applies
+during a partition; in normal operation the relevant trade is
+latency against consistency (the PACELC extension), and section 2
+already made that trade: asynchronous replication everywhere,
+0 ms of the 120 ms budget spent, P99 held at 180 ms against the
+300 ms NPCI ceiling, in exchange for lag-sized RPO exposure.
+Second, "CP" for Aurora does not mean payments stop during a
+partition. It means Hyderabad does not become a second writer.
+If Mumbai is alive, payments continue there at full 1,200 TPS
+peak and only DR readiness degrades. Availability is sacrificed
+only in the specific case where Mumbai is unreachable and
+Hyderabad cannot yet prove Mumbai is dead rather than
+partitioned: then payments pause, inside the RTO under 5 minutes
+budget, rather than fork the ledger. Sized against the mandate,
+one such pause of up to 5 minutes consumes about a tenth of the
+52.6-minute annual 99.99% budget, which is the real price of the
+CP choice and the reason the fencing procedure below is timed,
+rehearsed, and as automated as the evidence allows.
+
+### 8.2 Split-brain: how it happens here
+
+Split-brain in this architecture has a specific shape. Mumbai
+loses connectivity to Hyderabad and to the health-checking path,
+but not to merchants, NPCI, or partner banks: a partial
+partition. Health checks fail, automation or an operator
+concludes Mumbai is dead, Hyderabad promotes Aurora and Redis,
+DNS shifts traffic, and now two writers exist. Each ledger
+accepts real payments. When the partition heals, there is no
+merge: the transactions are individually valid, the balances and
+settlement batches derived from them conflict, and reconciliation
+becomes a financial and regulatory incident rather than a
+technical one. Every control below exists to make that sequence
+impossible or, failing that, detectable before money moves twice.
+
+The reverse error is also priced: refusing to promote a
+genuinely dead Mumbai because certainty never arrives converts a
+5-minute RTO into an unbounded outage, at roughly 20.83 crore
+INR of blocked volume per hour and about 37.5 lakh INR per hour
+of revenue at risk on the brief's figures. Fencing is therefore
+a bounded wait for evidence, not an indefinite one.
+
+### 8.3 Fencing procedure gating promotion
+
+Promotion of Hyderabad Aurora (and, at a lower threshold, Redis
+and settlement-topic producers) requires the following checks,
+in order, each with a named owner in the runbooks. The sequence
+is designed to fit inside the RTO budget alongside detection and
+DNS propagation, whose timing is specified in the DNS failover
+design; if the checks cannot complete inside the budget, the
+incident commander decides explicitly between extending the
+pause and promoting on incomplete evidence, and records the
+decision. Automation may gather the evidence; the promotion
+decision itself stays human until drill data justifies otherwise
+(assumption: current automation maturity, to be revisited after
+the first quarterly drill).
+
+1. **Independent failure evidence.** At least two independent
+   signals say Mumbai is impaired: Route 53 health checks from
+   outside both regions, and application-level synthetic payment
+   probes. A single signal, especially one that shares the
+   Mumbai-Hyderabad path, is treated as a possible partition,
+   not a death certificate.
+2. **Mumbai writer reachability from a third vantage point.**
+   The Singapore tertiary, which holds compute only and no
+   payment data, probes Mumbai endpoints. If Singapore can reach
+   Mumbai and Hyderabad cannot, that is a partition signature:
+   do not promote; treat as the network-partition runbook.
+   Singapore's role here is witness, not data holder, so data
+   localisation is untouched.
+3. **Replication state snapshot.** Record Aurora, DynamoDB,
+   Redis, and MSK lag at decision time. Lag near zero with
+   sudden silence suggests abrupt loss; lag growing before
+   silence suggests degradation, and the unreplicated tail to
+   reconcile is sized from these numbers (section 2 arithmetic).
+4. **Fence before promote.** Before Hyderabad accepts writes,
+   Mumbai's ability to accept new writes is revoked as far as
+   reachable control planes allow: DNS records point away from
+   Mumbai, and any reachable Mumbai-side control (security
+   groups, writer endpoint access) is closed. Where Mumbai is
+   truly unreachable this step is a no-op, and that fact is
+   recorded rather than assumed.
+5. **Epoch increment.** Promotion increments a fencing epoch
+   stored in DynamoDB (writable in Hyderabad without promotion)
+   and stamped on settlement runs and webhook dispatch. Any
+   Mumbai-side process that later resurfaces with the old epoch
+   is rejected by downstream consumers, so a revived old primary
+   cannot pay out or dispatch against the new history.
+6. **Promote in dependency order.** Aurora first (ledger writer
+   established), Redis promotion in parallel (lower certainty
+   threshold, fail-open floor covering the window), MSK
+   consumers resume with idempotent processing, settlement
+   lease acquired under the new epoch. DynamoDB and S3 need no
+   promotion.
+7. **Declare and log.** The promotion, evidence, lag snapshot,
+   and epoch are logged to the audit trail and communicated per
+   the runbook protocol, including to regulators where the
+   incident class requires it. An unlogged promotion is treated
+   as an incident in itself.
+
+If evidence later shows Mumbai was alive throughout (the
+partition heals and Mumbai holds commits Hyderabad never saw),
+the rule is absolute: Hyderabad's history is the surviving
+ledger, because it is the one merchants, NPCI, and settlement
+have been acting on since promotion. Mumbai's divergent commits
+are extracted, reconciled transaction by transaction against
+NPCI and partner-bank records, and resolved as merchant-visible
+adjustments with named owners. They are never merged into the
+ledger by replay, and Mumbai rejoins only as a secondary,
+resynchronised from Hyderabad, after its divergent state is
+preserved for audit. This is the concrete meaning of the CP
+choice: one history survives, the other is explained.
+
+### 8.4 Failback
+
+Failback is a planned switchover, not a second failover, and is
+scheduled in a low-traffic window after Mumbai is proven healthy
+and the root cause is understood. Reverse replication is
+established first (Aurora secondary in Mumbai catching up from
+Hyderabad, Redis secondary resynchronising with Mumbai counter
+state discarded per section 5.3, MSK reverse replication per
+section 6.4 subject to its verification item, S3 reverse rules
+per section 7.4, DynamoDB already bidirectional). Lag on every
+link must be at typical sub-second levels before switchover.
+Planned switchover between healthy clusters is the one case
+where RPO 0 is honestly claimable for Aurora, because writes
+pause briefly and synchronise before the writer role moves; the
+pause is measured in drills against merchant impact at the
+roughly 250 TPS business-hours average, and scheduled outside
+peak. The fencing epoch increments again on failback, settlement
+lease moves under the new epoch, and the reconciliation report
+for the incident window (unreplicated tail, duplicate attempts,
+divergent commits if any, webhook redeliveries) is closed with
+named owners before the incident is declared over. A failback
+without that report is half a recovery.
+
 ## 9. Consolidated thresholds and assumptions
 
 One threshold set across all three payment-path links, sized from
