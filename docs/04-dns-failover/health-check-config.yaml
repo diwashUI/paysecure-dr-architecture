@@ -1,0 +1,112 @@
+# PaySecure Route 53 health-check specification (Day 10, 26 Dec 2026).
+# Design artefact only: no AWS account is provisioned for this project.
+# Values implement dns-failover-design.md section 3. Field names follow
+# the Route 53 health-check API shape so the Terraform dns module
+# (Day 14) can consume this file without translation surprises.
+# Validated for YAML syntax only; not applied.
+
+health_checks:
+  # --- Mumbai (ap-south-1), PRIMARY ---
+  - name: paysecure-mumbai-endpoint
+    type: HTTPS_STR_MATCH
+    region: ap-south-1
+    endpoint:
+      fqdn: api-mum.paysecure.in
+      port: 443
+      resource_path: /health/ready
+      enable_sni: true
+      search_string: '"ready":true'
+    request_interval_seconds: 10   # fast interval
+    failure_threshold: 3           # consecutive failures before unhealthy
+    measure_latency: true
+    inverted: false
+    disabled: false
+    notes: >
+      Deep check served by health-monitor: 200 only when payment-api is
+      ready, Aurora writer accepts writes, Redis and MSK metadata are
+      reachable, config loaded. No external-party dependencies.
+
+  - name: paysecure-mumbai-alarm
+    type: CLOUDWATCH_METRIC
+    region: ap-south-1
+    alarm:
+      name: paysecure-primary-alb-unhealthy
+      metric: UnHealthyHostCount        # AWS/ApplicationELB
+      statistic: Maximum
+      period_seconds: 60
+      evaluation_periods: 2
+      threshold: 0
+      comparison: GreaterThanThreshold
+      insufficient_data_health_status: LastKnownStatus
+    notes: >
+      Corroborating signal for ALB-level failure. LastKnownStatus so a
+      no-data alarm at low-traffic hours cannot flip production alone.
+      Confirm alarm region requirements for Route 53 alarm checks
+      against current AWS docs at implementation time.
+
+  - name: paysecure-mumbai-calculated
+    type: CALCULATED
+    child_health_checks:
+      - paysecure-mumbai-endpoint
+      - paysecure-mumbai-alarm
+    health_threshold: 2   # healthy only if ALL children healthy (AND)
+    inverted: false
+    disabled: false
+    notes: Referenced by the PRIMARY failover record for api.paysecure.in.
+
+  # --- Hyderabad (ap-south-2), SECONDARY ---
+  - name: paysecure-hyderabad-endpoint
+    type: HTTPS_STR_MATCH
+    region: ap-south-2
+    endpoint:
+      fqdn: api-hyd.paysecure.in
+      port: 443
+      resource_path: /health/ready
+      enable_sni: true
+      search_string: '"ready":true'
+    request_interval_seconds: 10
+    failure_threshold: 3
+    measure_latency: true
+    inverted: false
+    disabled: false
+    notes: >
+      Same deep check, standby semantics: before promotion it verifies
+      the Aurora secondary is reachable with replication lag inside
+      threshold (read-only is the correct standby state). Alarmed in
+      its own right; an unhealthy standby check pages a human.
+
+  - name: paysecure-hyderabad-alarm
+    type: CLOUDWATCH_METRIC
+    region: ap-south-2
+    alarm:
+      name: paysecure-secondary-alb-unhealthy
+      metric: UnHealthyHostCount
+      statistic: Maximum
+      period_seconds: 60
+      evaluation_periods: 2
+      threshold: 0
+      comparison: GreaterThanThreshold
+      insufficient_data_health_status: LastKnownStatus
+    notes: Mirror of the Mumbai alarm check for the standby ALB.
+
+  - name: paysecure-hyderabad-calculated
+    type: CALCULATED
+    child_health_checks:
+      - paysecure-hyderabad-endpoint
+      - paysecure-hyderabad-alarm
+    health_threshold: 2
+    inverted: false
+    disabled: false
+    notes: Referenced by the SECONDARY failover record for api.paysecure.in.
+
+alerting:
+  # Route 53 publishes health-check status to CloudWatch; alarms page
+  # PagerDuty in parallel with automation, never as an approval gate.
+  - condition: paysecure-mumbai-calculated unhealthy
+    action: page on-call, open incident timeline
+  - condition: paysecure-hyderabad-calculated unhealthy at any time
+    action: page on-call (standby decay; fix before it is needed)
+  - condition: more than 4 status transitions of either calculated check in 1 hour
+    action: page on-call (flapping region or marginal check)
+  - condition: any Route 53 record or health-check change in CloudTrail
+    action: alert platform channel (change-control verification)

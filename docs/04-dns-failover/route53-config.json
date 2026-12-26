@@ -1,0 +1,90 @@
+{
+    "_comment": "PaySecure Route 53 record specification (Day 10, 26 Dec 2026). Design artefact only: no AWS account is provisioned for this project. Implements dns-failover-design.md section 2. Validated for JSON syntax only; not applied. Hosted zone ID and ALB DNS names are placeholders to be filled at implementation.",
+    "behaviour_notes": {
+        "both_unhealthy": "Route 53 returns the PRIMARY record; the Hyderabad check is alarmed independently so standby decay pages a human before it matters.",
+        "failback": "Never automatic. Return to Mumbai is a planned switchover after reverse replication reaches zero lag; health-check recovery alone must not move traffic.",
+        "maintenance": "Disable the relevant health check through change control so planned maintenance does not look like a disaster."
+    },
+    "hosted_zone": {
+        "dnssec_signing": true,
+        "id": "Z0000000000000PLACEHOLDER",
+        "name": "paysecure.in",
+        "query_logging": true
+    },
+    "records": [
+        {
+            "_ttl_note": "Alias records inherit the target TTL; 60s is the planning value to verify against live ALB DNS behaviour at implementation and in the first drill.",
+            "alias_target": {
+                "dns_name": "paysecure-primary.ap-south-1.elb.amazonaws.com",
+                "evaluate_target_health": true,
+                "region": "ap-south-1"
+            },
+            "failover": "PRIMARY",
+            "health_check": "paysecure-mumbai-calculated",
+            "name": "api.paysecure.in",
+            "set_identifier": "paysecure-primary-mumbai",
+            "ttl_seconds_intended": 60,
+            "type": "A"
+        },
+        {
+            "alias_target": {
+                "dns_name": "paysecure-primary.ap-south-1.elb.amazonaws.com",
+                "evaluate_target_health": true,
+                "region": "ap-south-1"
+            },
+            "failover": "PRIMARY",
+            "health_check": "paysecure-mumbai-calculated",
+            "name": "api.paysecure.in",
+            "set_identifier": "paysecure-primary-mumbai-v6",
+            "ttl_seconds_intended": 60,
+            "type": "AAAA"
+        },
+        {
+            "_ttl_note": "Same alias TTL caveat as PRIMARY.",
+            "alias_target": {
+                "dns_name": "paysecure-secondary.ap-south-2.elb.amazonaws.com",
+                "evaluate_target_health": true,
+                "region": "ap-south-2"
+            },
+            "failover": "SECONDARY",
+            "health_check": "paysecure-hyderabad-calculated",
+            "name": "api.paysecure.in",
+            "set_identifier": "paysecure-secondary-hyderabad",
+            "ttl_seconds_intended": 60,
+            "type": "A"
+        },
+        {
+            "alias_target": {
+                "dns_name": "paysecure-secondary.ap-south-2.elb.amazonaws.com",
+                "evaluate_target_health": true,
+                "region": "ap-south-2"
+            },
+            "failover": "SECONDARY",
+            "health_check": "paysecure-hyderabad-calculated",
+            "name": "api.paysecure.in",
+            "set_identifier": "paysecure-secondary-hyderabad-v6",
+            "ttl_seconds_intended": 60,
+            "type": "AAAA"
+        },
+        {
+            "_note": "Direct regional name for diagnostics, synthetic monitors and drills. Merchants must not integrate against it; it bypasses failover.",
+            "alias_target": {
+                "dns_name": "paysecure-primary.ap-south-1.elb.amazonaws.com",
+                "evaluate_target_health": false,
+                "region": "ap-south-1"
+            },
+            "name": "api-mum.paysecure.in",
+            "type": "A"
+        },
+        {
+            "_note": "Direct regional name for diagnostics, synthetic monitors and drills. Merchants must not integrate against it; it bypasses failover.",
+            "alias_target": {
+                "dns_name": "paysecure-secondary.ap-south-2.elb.amazonaws.com",
+                "evaluate_target_health": false,
+                "region": "ap-south-2"
+            },
+            "name": "api-hyd.paysecure.in",
+            "type": "A"
+        }
+    ]
+}
