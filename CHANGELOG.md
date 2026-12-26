@@ -3,6 +3,45 @@
 All notable progress on the PaySecure multi-region DR architecture, day by
 day. Dates are December 2026.
 
+## Day 10 - 26 Dec 2026
+
+- DNS failover specification completed in docs/04-dns-failover/
+  (Deliverable 4): dns-failover-design.md (1,896 words against the
+  800-word floor) with Route 53 failover pair for api.paysecure.in
+  (PRIMARY Mumbai paysecure-primary, SECONDARY Hyderabad
+  paysecure-secondary, regional diagnostic names), deep
+  /health/ready endpoint checks (10 s interval, failure threshold 3,
+  string match, no external-party dependencies) plus CloudWatch
+  alarm checks combined in calculated AND checks, 60-second TTL
+  strategy with the alias-record TTL caveat stated honestly,
+  both-unhealthy returns PRIMARY, no automatic failback, DNSSEC and
+  change-control controls. health-check-config.yaml and
+  route53-config.json added and validated by YAML/JSON parsing
+  (syntax only; no AWS account provisioned, nothing applied).
+  failover-timing-diagram.md (1,083 words, Mermaid sequence):
+  detection 30-60 s, decision overlapped, propagation and 60 s cache
+  drain overlapped with sub-minute promotion budgets, critical path
+  roughly 180-240 s worst planning case against RTO under 5 minutes,
+  answering BCRB Challenge 2 as a budget quarterly drills must prove,
+  with the cache tail and per-minute volume exposure stated plainly.
+- Data sovereignty mapping completed in docs/07-data-sovereignty/
+  (Deliverable 7): compliance-matrix.md finished (1,840 words) with
+  all six categories (Cardholder, Transaction, Merchant,
+  Operational, Configuration, Analytics) carrying residency,
+  replication scope and encryption, framework mapping (RBI Master
+  Direction, RBI Data Localisation, PCI DSS v4.0, NPCI UPI, SEBI,
+  IT Act 43A, DPDP Act 2023) with clause-verification status honest
+  per row and no invented clause numbers, residency proof during
+  failover (BCRB Challenge 5), regional KMS/secrets, redaction and
+  anonymisation gates for any future Singapore use, retention
+  recorded as an open question. data-flow-diagrams.md added
+  (785 words, Mermaid normal-operation and failover flows).
+  Deliverable 7 total 2,625 words against the 800-word floor.
+  Figures consistent with earlier deliverables (3.2M txn/day,
+  500 crore INR/day, peak 1,200 TPS, P99 180 ms, NPCI 300 ms
+  ceiling, 99.99%, RPO under 1 minute, RTO under 5 minutes);
+  internal links checked, none broken.
+
 ## Day 9 - 23 Dec 2026
 
 - Data replication strategy completed in docs/03-data-replication/
